@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+.chrome-tmp/
+*.zip
+official_template/_media/
+official_template/_renders/official_deck_print.html
+official_template/*.pptx

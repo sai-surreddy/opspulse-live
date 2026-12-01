@@ -1,0 +1,110 @@
+"""Verification tests for OpsPulse Live A2A workflow, HITL gating, Hinglish, and barge-in."""
+
+import json
+import os
+import unittest
+
+os.environ["OPSPULSE_OFFLINE"] = "1"
+
+from app.main import (
+    a2a_agent_card,
+    approve,
+    barge_in,
+    get_connectors,
+    health,
+    index,
+    orchestrator,
+    pitch_deck,
+    store,
+    voice_command,
+)
+from app.models import ApprovalDecisionRequest, BargeInRequest, VoiceCommandRequest
+
+
+def _run_coro(coro):
+    """Drive an async coroutine without creating an OS loopback socketpair."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+
+
+class OpsPulseWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        store.reset()
+        orchestrator.gemini.api_key = ""
+
+    def test_p1_rollback_requires_hitl_then_executes_on_voice_confirm(self) -> None:
+        res1 = _run_coro(
+            voice_command(VoiceCommandRequest(transcript="Investigate INC-2048 and prepare production rollback"))
+        )
+        data1 = json.loads(res1.body.decode("utf-8"))
+        self.assertIsNotNone(data1["pending_approval"])
+        self.assertEqual(data1["policy_assessment"]["risk_tier"], "HIGH")
+        self.assertEqual(len(data1["executed_actions"]), 0)
+
+        res2 = _run_coro(voice_command(VoiceCommandRequest(transcript="Haan approve kar do")))
+        data2 = json.loads(res2.body.decode("utf-8"))
+        self.assertIsNone(data2["pending_approval"])
+        self.assertGreaterEqual(len(data2["executed_actions"]), 3)
+        self.assertEqual(data2["state_snapshot"]["incidents"][0]["status"], "MITIGATED")
+        self.assertEqual(len(data2["state_snapshot"]["jira_tickets"]), 1)
+
+    def test_medium_risk_ticket_executes_without_hitl(self) -> None:
+        res = _run_coro(
+            voice_command(VoiceCommandRequest(transcript="Create Jira ticket for INC-2049 GST invoice lag"))
+        )
+        data = json.loads(res.body.decode("utf-8"))
+        self.assertEqual(data["policy_assessment"]["risk_tier"], "MEDIUM")
+        self.assertIsNone(data["pending_approval"])
+        self.assertGreaterEqual(len(data["executed_actions"]), 2)
+        self.assertEqual(data["state_snapshot"]["jira_tickets"][0]["incident_id"], "INC-2049")
+
+    def test_hinglish_detection_and_barge_in(self) -> None:
+        res = _run_coro(
+            voice_command(VoiceCommandRequest(transcript="Arey INC-2048 check karo aur rollback ready karo"))
+        )
+        data = json.loads(res.body.decode("utf-8"))
+        self.assertEqual(data["detected_language"], "hi-Latn")
+        approval_id = data["pending_approval"]["approval_id"]
+
+        barge = _run_coro(
+            barge_in(
+                BargeInRequest(
+                    reason="Operator interrupted mid-readout",
+                    new_transcript="Reject rollback and check status",
+                )
+            )
+        )
+        barge_data = json.loads(barge.body.decode("utf-8"))
+        self.assertIsNotNone(barge_data["state_snapshot"]["last_barge_in"])
+        self.assertEqual(len(barge_data["state_snapshot"]["pending_approvals"]), 0)
+
+        # Confirm explicit approve endpoint handles stale ID gracefully
+        stale = _run_coro(approve(ApprovalDecisionRequest(approval_id=approval_id, decision="approve")))
+        self.assertIn("No matching pending approval", json.loads(stale.body.decode("utf-8"))["spoken_reply"])
+
+    def test_ui_and_pitch_routes_serve_html(self) -> None:
+        index_resp = _run_coro(index())
+        pitch_resp = _run_coro(pitch_deck())
+        health_resp = _run_coro(health())
+        connectors_resp = _run_coro(get_connectors())
+
+        class _FakeReq:
+            base_url = "https://opspulse-live.run.app/"
+
+        card_resp = _run_coro(a2a_agent_card(_FakeReq()))
+        card_data = json.loads(card_resp.body.decode("utf-8"))
+        conn_data = json.loads(connectors_resp.body.decode("utf-8"))
+
+        self.assertTrue(str(index_resp.path).endswith("index.html"))
+        self.assertTrue(str(pitch_resp.path).endswith("pitch-deck.html"))
+        self.assertEqual(health_resp["status"], "ok")
+        self.assertEqual(card_data["protocol"], "A2A/1.0")
+        self.assertEqual(len(card_data["agents"]), 4)
+        self.assertIn("gemini_live_model", conn_data)
+
+
+if __name__ == "__main__":
+    unittest.main()

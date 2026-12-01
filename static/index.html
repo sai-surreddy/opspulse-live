@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpsPulse Live — Gemini Enterprise Voice Workflow Agent</title>
+  <style>
+    :root {
+      --bg: #080d1a;
+      --panel: #10182b;
+      --panel-2: #152039;
+      --border: #253356;
+      --text: #e6edf7;
+      --muted: #93a4c7;
+      --blue: #4f8cff;
+      --cyan: #22d3ee;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 15% 10%, #142246 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 13, 26, 0.85);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .pulse-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 12px var(--cyan);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.35); opacity: 0.65; }
+    }
+    .badge {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--cyan);
+      font-weight: 600;
+    }
+    .header-actions { display: flex; gap: 10px; align-items: center; }
+    button, a.btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+    button:hover, a.btn:hover { border-color: var(--blue); transform: translateY(-1px); }
+    button.primary { background: linear-gradient(135deg, #2563eb, #06b6d4); border: none; color: #fff; }
+    button.danger { background: rgba(239, 68, 68, 0.18); border-color: var(--red); color: #fecaca; }
+    button.success { background: rgba(34, 197, 94, 0.2); border-color: var(--green); color: #bbf7d0; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.25fr;
+      gap: 18px;
+      padding: 20px 24px;
+      max-width: 1480px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1024px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: rgba(16, 24, 43, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .voice-box {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    canvas#wave {
+      width: 100%;
+      height: 58px;
+      background: #0b1122;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .mic-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .input-row { display: flex; gap: 8px; }
+    input[type="text"] {
+      flex: 1;
+      background: #0b1122;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+    .preset-btn { font-size: 12px; padding: 6px 10px; color: #c7d6f5; }
+
+    .reply-box {
+      background: #0b1224;
+      border-left: 3px solid var(--cyan);
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .hitl-card {
+      margin-top: 12px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid var(--amber);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .hitl-card h3 { margin: 0 0 6px; color: #fde68a; font-size: 15px; }
+    .hitl-card ul { margin: 8px 0 12px; padding-left: 18px; font-size: 13px; color: #fef3c7; }
+
+    .a2a-pipeline {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .agent-node {
+      background: #0c1428;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      font-size: 12px;
+      text-align: center;
+      transition: all 0.2s ease;
+    }
+    .agent-node.active {
+      border-color: var(--cyan);
+      box-shadow: 0 0 16px rgba(34, 211, 238, 0.25);
+      background: #122142;
+    }
+    .agent-node .role { font-weight: 700; display: block; margin-bottom: 4px; }
+    .agent-node .sub { color: var(--muted); font-size: 11px; }
+
+    .trace-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+    .trace-item {
+      background: #0b1122;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12px;
+    }
+    .trace-item strong { color: var(--cyan); }
+
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+    .tab-btn.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .data-panel {
+      background: #0b1122;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      max-height: 360px;
+      overflow-y: auto;
+      font-size: 13px;
+    }
+    .item-row {
+      border-bottom: 1px solid #1b2744;
+      padding: 10px 0;
+    }
+    .item-row:last-child { border-bottom: none; }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      margin-right: 6px;
+    }
+    .pill.p1 { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .pill.p2 { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    .pill.ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #93c5fd; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="pulse-dot"></div>
+      <div>
+        <strong style="font-size: 17px;">OpsPulse Live</strong>
+        <span class="badge">Gemini Enterprise • ADK + A2A • Track 2</span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="kpiBadge" class="badge">MTTR Saved: 0m | Audit: SHA-256</span>
+      <a class="btn" href="/.well-known/agent.json" target="_blank">A2A Agent Card</a>
+      <a class="btn" href="/pitch" target="_blank">Pitch Deck</a>
+      <button onclick="resetSandbox()">Reset Demo State</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- Left Column: Gemini Live Voice Console + HITL -->
+    <section class="card">
+      <h2>
+        <span>1. Gemini Live Voice Ingress &amp; Barge-In</span>
+        <span id="langBadge" class="badge">en-IN / hi-Latn Ready</span>
+      </h2>
+      <div class="voice-box">
+        <canvas id="wave" width="600" height="58"></canvas>
+
+        <div class="mic-row">
+          <button id="micBtn" class="primary" onclick="toggleMic()">Start Live Mic</button>
+          <button class="danger" onclick="triggerBargeIn()">Barge-In Interrupt</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);">
+            <input type="checkbox" id="ttsToggle" checked /> Voice Readout (TTS)
+          </label>
+        </div>
+
+        <div class="input-row">
+          <input id="cmdInput" type="text" placeholder="Speak or type command (English or Hinglish)..." />
+          <button class="primary" onclick="sendCommand()">Run Agent</button>
+        </div>
+
+        <div class="presets">
+          <button class="preset-btn" onclick="runPreset('Investigate INC-2048 and prepare production rollback')">
+            P1 Triage + Rollback (HITL)
+          </button>
+          <button class="preset-btn" onclick="runPreset('Arey INC-2048 check karo aur rollback ready karo')">
+            Hinglish P1 Command
+          </button>
+          <button class="preset-btn" onclick="runPreset('Confirm approve rollback now')">
+            Voice Confirm Approve
+          </button>
+          <button class="preset-btn" onclick="runPreset('Create Jira ticket for INC-2049 GST invoice lag')">
+            Medium-Risk Auto Ticket
+          </button>
+        </div>
+
+        <div id="replyBox" class="reply-box">
+          <strong>Commander Agent:</strong> Standing by. Click <em>P1 Triage + Rollback</em> or speak into your mic to start a governed A2A workflow.
+        </div>
+
+        <div id="hitlContainer"></div>
+      </div>
+    </section>
+
+    <!-- Right Column: A2A Orchestration + Enterprise Systems -->
+    <section style="display:flex;flex-direction:column;gap:18px;">
+      <div class="card">
+        <h2>
+          <span>2. A2A Multi-Agent Orchestration &amp; Policy Gate</span>
+          <span id="modeBadge" class="badge">Live Sandbox</span>
+        </h2>
+
+        <div class="a2a-pipeline">
+          <div id="node-commander" class="agent-node">
+            <span class="role">Commander</span>
+            <span class="sub">Gemini Live NLU</span>
+          </div>
+          <div id="node-triage" class="agent-node">
+            <span class="role">Triage</span>
+            <span class="sub">BigQuery + Runbook</span>
+          </div>
+          <div id="node-guardrail" class="agent-node">
+            <span class="role">Guardrail</span>
+            <span class="sub">Policy + HITL Gate</span>
+          </div>
+          <div id="node-execution" class="agent-node">
+            <span class="role">Execution</span>
+            <span class="sub">Jira / Slack / Ops</span>
+          </div>
+        </div>
+
+        <div id="traceList" class="trace-list">
+          <div class="trace-item" style="color:var(--muted);">A2A agent trace messages will stream here...</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span>3. Connected Enterprise Systems (Live State)</span></h2>
+        <div class="tabs">
+          <button class="tab-btn active" onclick="switchTab('incidents', this)">BigQuery Incidents</button>
+          <button class="tab-btn" onclick="switchTab('jira', this)">Jira Tickets</button>
+          <button class="tab-btn" onclick="switchTab('slack', this)">Slack War Room</button>
+          <button class="tab-btn" onclick="switchTab('audit', this)">Immutable Audit Ledger</button>
+        </div>
+        <div id="dataPanel" class="data-panel">Loading enterprise state...</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let currentState = null;
+    let activeTab = "incidents";
+    let recognition = null;
+    let isListening = false;
+    let animPhase = 0;
+    let liveSocket = null;
+    let lastCommandStart = 0;
+
+    function initWebSocket() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      try {
+        liveSocket = new WebSocket(`${proto}//${location.host}/ws/live`);
+        liveSocket.onmessage = (evt) => {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === "state") {
+            currentState = msg.data;
+            updateKpiBadge();
+            renderDataPanel();
+          } else if (msg.type === "workflow_result") {
+            renderWorkflowResult(msg.data);
+          }
+        };
+        liveSocket.onclose = () => { liveSocket = null; };
+      } catch (e) {
+        liveSocket = null;
+      }
+    }
+    initWebSocket();
+
+    document.getElementById("cmdInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") sendCommand();
+    });
+
+    function drawWave(active) {
+      const canvas = document.getElementById("wave");
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.beginPath();
+      ctx.strokeStyle = active ? "#22d3ee" : "#334155";
+      ctx.lineWidth = 2;
+      const mid = canvas.height / 2;
+      for (let x = 0; x < canvas.width; x += 4) {
+        const amp = active ? (Math.sin(x * 0.04 + animPhase) * 14 + Math.cos(x * 0.09 - animPhase) * 7) : 2;
+        const y = mid + amp;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      animPhase += active ? 0.22 : 0.03;
+      requestAnimationFrame(() => drawWave(isListening || window.speechSynthesis?.speaking));
+    }
+    drawWave(false);
+
+    function speak(text) {
+      if (!document.getElementById("ttsToggle").checked || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "en-IN";
+      utter.rate = 1.05;
+      window.speechSynthesis.speak(utter);
+    }
+
+    function toggleMic() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        alert("Web Speech API is not supported in this browser; use Chrome or type/preset commands.");
+        return;
+      }
+      if (isListening && recognition) {
+        recognition.stop();
+        return;
+      }
+      if (window.speechSynthesis?.speaking) {
+        triggerBargeIn();
+      }
+      recognition = new SpeechRec();
+      recognition.lang = "en-IN";
+      recognition.interimResults = false;
+      recognition.onstart = () => {
+        isListening = true;
+        document.getElementById("micBtn").textContent = "Listening... (Click to Stop)";
+      };
+      recognition.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        document.getElementById("cmdInput").value = transcript;
+        sendCommand(transcript);
+      };
+      recognition.onend = () => {
+        isListening = false;
+        document.getElementById("micBtn").textContent = "Start Live Mic";
+      };
+      recognition.start();
+    }
+
+    function runPreset(text) {
+      document.getElementById("cmdInput").value = text;
+      sendCommand(text);
+    }
+
+    async function sendCommand(overrideText) {
+      const input = document.getElementById("cmdInput");
+      const transcript = (overrideText || input.value).trim();
+      if (!transcript) return;
+      lastCommandStart = performance.now();
+      if (liveSocket && liveSocket.readyState === WebSocket.OPEN) {
+        liveSocket.send(JSON.stringify({ type: "voice_command", transcript }));
+        return;
+      }
+      const res = await fetch("/api/voice-command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript })
+      });
+      const data = await res.json();
+      renderWorkflowResult(data);
+    }
+
+    async function triggerBargeIn() {
+      window.speechSynthesis?.cancel();
+      lastCommandStart = performance.now();
+      if (liveSocket && liveSocket.readyState === WebSocket.OPEN) {
+        liveSocket.send(JSON.stringify({ type: "barge_in", reason: "Operator clicked Barge-In Interrupt", new_transcript: null }));
+        return;
+      }
+      const res = await fetch("/api/barge-in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Operator clicked Barge-In Interrupt", new_transcript: null })
+      });
+      const data = await res.json();
+      renderWorkflowResult(data);
+    }
+
+    async function submitApproval(approvalId, decision) {
+      lastCommandStart = performance.now();
+      if (liveSocket && liveSocket.readyState === WebSocket.OPEN) {
+        liveSocket.send(JSON.stringify({ type: "approve", approval_id: approvalId, decision, spoken_confirmation: decision }));
+        return;
+      }
+      const res = await fetch("/api/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approval_id: approvalId, decision, spoken_confirmation: decision })
+      });
+      const data = await res.json();
+      renderWorkflowResult(data);
+    }
+
+    async function resetSandbox() {
+      window.speechSynthesis?.cancel();
+      const res = await fetch("/api/reset", { method: "POST" });
+      currentState = await res.json();
+      document.getElementById("hitlContainer").innerHTML = "";
+      document.getElementById("traceList").innerHTML = '<div class="trace-item" style="color:var(--muted);">Sandbox reset. Ready for fresh demo.</div>';
+      document.getElementById("replyBox").innerHTML = "<strong>Commander Agent:</strong> Sandbox reset to initial P1/P2 enterprise state.";
+      highlightNodes([]);
+      updateKpiBadge();
+      renderDataPanel();
+    }
+
+    function highlightNodes(trace) {
+      ["commander", "triage", "guardrail", "execution"].forEach(k => {
+        document.getElementById("node-" + k).classList.remove("active");
+      });
+      const joined = JSON.stringify(trace).toLowerCase();
+      if (joined.includes("commander")) document.getElementById("node-commander").classList.add("active");
+      if (joined.includes("triage")) document.getElementById("node-triage").classList.add("active");
+      if (joined.includes("guardrail")) document.getElementById("node-guardrail").classList.add("active");
+      if (joined.includes("execution")) document.getElementById("node-execution").classList.add("active");
+    }
+
+    function updateKpiBadge() {
+      const m = (currentState && currentState.metrics) || { mttr_saved_mins: 0, audit_entries: 1 };
+      document.getElementById("kpiBadge").textContent = `MTTR Saved: ${m.mttr_saved_mins}m | Audit Chain: #${m.audit_entries} (SHA-256)`;
+    }
+
+    function renderWorkflowResult(data) {
+      currentState = data.state_snapshot;
+      updateKpiBadge();
+      const rtt = lastCommandStart ? `${Math.max(1, Math.round(performance.now() - lastCommandStart))}ms` : "ready";
+      document.getElementById("langBadge").textContent = `Lang: ${data.detected_language} • ${rtt}`;
+      document.getElementById("modeBadge").textContent = data.used_gemini_api ? "Gemini API Live" : "ADK A2A Sandbox";
+      document.getElementById("replyBox").innerHTML = `<strong>Commander Agent:</strong> ${data.spoken_reply}`;
+      speak(data.spoken_reply);
+
+      highlightNodes(data.a2a_trace || []);
+
+      const traceEl = document.getElementById("traceList");
+      if (data.a2a_trace && data.a2a_trace.length) {
+        traceEl.innerHTML = data.a2a_trace.map(m => `
+          <div class="trace-item">
+            <div><strong>${m.sender}</strong> &rarr; <strong>${m.recipient}</strong> <span class="badge">${m.status}</span></div>
+            <div style="margin-top:4px;">${m.intent}</div>
+            ${m.payload && m.payload.bigquery_sql ? `<div class="mono" style="margin-top:6px;padding:6px;background:#070c18;border-radius:6px;">${m.payload.bigquery_sql}</div>` : ""}
+          </div>
+        `).join("");
+      }
+
+      const hitl = document.getElementById("hitlContainer");
+      const pending = (currentState.pending_approvals || [])[0];
+      if (pending) {
+        hitl.innerHTML = `
+          <div class="hitl-card">
+            <h3>Policy Guardrail: Voice HITL Approval Required (${pending.policy.risk_tier} RISK)</h3>
+            <div style="font-size:12px;color:#fde68a;">${pending.policy.policy_rule} — ${pending.policy.blast_radius}</div>
+            <ul>${pending.planned_actions.map(a => `<li>${a}</li>`).join("")}</ul>
+            <div style="display:flex;gap:10px;">
+              <button class="success" onclick="submitApproval('${pending.approval_id}', 'approve')">Confirm &amp; Execute</button>
+              <button class="danger" onclick="submitApproval('${pending.approval_id}', 'reject')">Reject Safely</button>
+            </div>
+          </div>
+        `;
+      } else {
+        hitl.innerHTML = "";
+      }
+
+      renderDataPanel();
+    }
+
+    function switchTab(tab, btn) {
+      activeTab = tab;
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderDataPanel();
+    }
+
+    function renderDataPanel() {
+      if (!currentState) return;
+      const el = document.getElementById("dataPanel");
+      if (activeTab === "incidents") {
+        el.innerHTML = currentState.incidents.map(i => `
+          <div class="item-row">
+            <div>
+              <span class="pill ${i.status === 'MITIGATED' ? 'ok' : (i.severity === 'P1' ? 'p1' : 'p2')}">${i.severity} • ${i.status}</span>
+              <strong>${i.incident_id}</strong> — <span class="mono">${i.service}</span> (${i.region})
+            </div>
+            <div style="margin-top:4px;color:var(--muted);">
+              Error Rate: <strong>${i.error_rate_pct}%</strong> | p99: <strong>${i.p99_latency_ms}ms</strong> | Risk: <strong>&#8377;${i.revenue_at_risk_inr_per_min}/min</strong>
+            </div>
+            <div style="margin-top:3px;font-size:12px;">Suspected: <span class="mono">${i.suspected_commit}</span> | Active Deploy: <span class="mono">${currentState.deployments[i.service]}</span></div>
+          </div>
+        `).join("");
+      } else if (activeTab === "jira") {
+        if (!currentState.jira_tickets.length) {
+          el.innerHTML = '<div style="color:var(--muted);">No Jira tickets created yet. Run a workflow to create one automatically.</div>';
+          return;
+        }
+        el.innerHTML = currentState.jira_tickets.map(t => `
+          <div class="item-row">
+            <span class="pill ${t.status === 'MITIGATED' ? 'ok' : 'p2'}">${t.ticket_id} • ${t.status}</span>
+            <strong>${t.summary}</strong>
+            <div style="color:var(--muted);font-size:12px;margin-top:4px;">Assignee: ${t.assignee} | Created: ${t.created_at}</div>
+          </div>
+        `).join("");
+      } else if (activeTab === "slack") {
+        el.innerHTML = currentState.slack_messages.map(s => `
+          <div class="item-row">
+            <div><strong style="color:var(--cyan);">${s.channel}</strong> • <strong>${s.author}</strong> <span style="color:var(--muted);font-size:11px;">${s.timestamp}</span></div>
+            <div style="margin-top:4px;">${s.text}</div>
+          </div>
+        `).join("");
+      } else if (activeTab === "audit") {
+        el.innerHTML = currentState.audit_ledger.map(a => `
+          <div class="item-row">
+            <div><strong>#${a.seq} [${a.event_type}]</strong> by <span class="mono">${a.actor}</span></div>
+            <div style="margin-top:3px;">${a.summary}</div>
+            <div class="mono" style="margin-top:2px;">sha256: ${a.evidence_hash} | ${a.timestamp}</div>
+          </div>
+        `).join("");
+      }
+    }
+
+    fetch("/api/state").then(r => r.json()).then(s => { currentState = s; updateKpiBadge(); renderDataPanel(); });
+  </script>
+</body>
+</html>
