@@ -27,40 +27,74 @@ def _new_id(prefix: str) -> str:
 
 
 class GeminiCommanderBridge:
-    """Calls Vertex Express (AQ.) or AI Studio (AIza) Gemini REST API when GEMINI_API_KEY is set."""
+    """Calls Vertex AI (Cloud Run IAM), Vertex Express (AQ.), or AI Studio (AIza) Gemini REST API."""
 
     def __init__(self) -> None:
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
         self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.gcp_project = os.getenv("GCP_PROJECT_ID", "").strip()
+        self.gcp_region = os.getenv("GCP_REGION", "asia-south1").strip()
         self.last_error: Optional[str] = None
 
     def _build_endpoint_and_headers(self) -> Tuple[str, Dict[str, str]]:
         return self._candidate_requests()[0]
 
-    def _candidate_requests(self) -> List[Tuple[str, Dict[str, str]]]:
-        headers = {
-            "x-goog-api-key": self.api_key,
-            "Content-Type": "application/json",
-        }
-        ai_studio = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent",
-            headers,
-        )
-        vertex_express = (
-            "https://aiplatform.googleapis.com/v1/publishers/google/models/"
-            f"{self.model}:generateContent",
-            headers,
-        )
-        if self.api_key.startswith("AQ."):
-            return [vertex_express, ai_studio]
-        return [ai_studio, vertex_express]
+    def _candidate_requests(self, access_token: Optional[str] = None) -> List[Tuple[str, Dict[str, str]]]:
+        candidates: List[Tuple[str, Dict[str, str]]] = []
+        if access_token and self.gcp_project:
+            candidates.append(
+                (
+                    f"https://{self.gcp_region}-aiplatform.googleapis.com/v1/projects/"
+                    f"{self.gcp_project}/locations/{self.gcp_region}/publishers/google/models/"
+                    f"{self.model}:generateContent",
+                    {
+                        "Authorization": f"Bearer {access_token}",
+                        "Content-Type": "application/json",
+                    },
+                )
+            )
+
+        if self.api_key:
+            headers = {
+                "x-goog-api-key": self.api_key,
+                "Content-Type": "application/json",
+            }
+            ai_studio = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{self.model}:generateContent",
+                headers,
+            )
+            vertex_express = (
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+                f"{self.model}:generateContent",
+                headers,
+            )
+            if self.api_key.startswith("AQ."):
+                candidates.extend([vertex_express, ai_studio])
+            else:
+                candidates.extend([ai_studio, vertex_express])
+        return candidates
+
+    async def _fetch_cloud_run_token(self, client: httpx.AsyncClient) -> Optional[str]:
+        if not (self.gcp_project and os.getenv("K_SERVICE")):
+            return None
+        try:
+            resp = await client.get(
+                "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+                headers={"Metadata-Flavor": "Google"},
+                timeout=1.5,
+            )
+            resp.raise_for_status()
+            return resp.json().get("access_token")
+        except Exception:
+            return None
 
     async def extract_intent(
         self, transcript: str, active_incidents: List[Dict[str, Any]], has_pending: bool
     ) -> Tuple[Dict[str, Any], bool]:
         fallback = self._deterministic_intent(transcript, has_pending)
-        if not self.api_key or os.getenv("OPSPULSE_OFFLINE") == "1":
+        has_cloud_iam = bool(self.gcp_project and os.getenv("K_SERVICE"))
+        if (not self.api_key and not has_cloud_iam) or os.getenv("OPSPULSE_OFFLINE") == "1":
             return fallback, False
 
         system_prompt = (
@@ -92,7 +126,8 @@ class GeminiCommanderBridge:
         errors: List[str] = []
         timeout = httpx.Timeout(12.0, connect=3.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for url, headers in self._candidate_requests():
+            token = await self._fetch_cloud_run_token(client)
+            for url, headers in self._candidate_requests(access_token=token):
                 try:
                     resp = await client.post(url, headers=headers, json=body)
                     resp.raise_for_status()

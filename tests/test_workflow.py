@@ -120,6 +120,12 @@ class OpsPulseWorkflowTests(unittest.TestCase):
         url_ai, _ = bridge._build_endpoint_and_headers()
         self.assertIn("generativelanguage.googleapis.com", url_ai)
 
+        bridge.gcp_project = "opspulse-live"
+        bridge.gcp_region = "asia-south1"
+        iam_candidates = bridge._candidate_requests(access_token="ya29.test-token")
+        self.assertIn("asia-south1-aiplatform.googleapis.com/v1/projects/opspulse-live", iam_candidates[0][0])
+        self.assertEqual(iam_candidates[0][1]["Authorization"], "Bearer ya29.test-token")
+
 
 if __name__ == "__main__":
     unittest.main()
