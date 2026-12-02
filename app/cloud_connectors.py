@@ -51,6 +51,28 @@ def write_firestore_audit(entry: Dict[str, Any]) -> bool:
         return False
 
 
+def query_bigquery_telemetry(sql: str, fallback_row: Dict[str, Any]) -> Dict[str, Any]:
+    """Query Google Cloud BigQuery when ENABLE_REAL_BIGQUERY=1; otherwise return sandbox row."""
+    if os.getenv("ENABLE_REAL_BIGQUERY") == "1" and os.getenv("OPSPULSE_OFFLINE") != "1":
+        try:
+            from google.cloud import bigquery  # type: ignore
+
+            client = bigquery.Client(project=os.getenv("GCP_PROJECT_ID") or None)
+            rows = [dict(row.items()) for row in client.query(sql).result(timeout=5.0)]
+            if rows:
+                return {
+                    "source": "Google Cloud BigQuery (LIVE)",
+                    "rows": rows,
+                }
+        except Exception:
+            pass
+
+    return {
+        "source": "BigQuery Sandbox Telemetry",
+        "rows": [fallback_row],
+    }
+
+
 def build_a2a_agent_card(base_url: str) -> Dict[str, Any]:
     """Standard Agent2Agent (A2A) Agent Card describing OpsPulse Live capabilities."""
     clean_base = base_url.rstrip("/")

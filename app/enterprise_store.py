@@ -86,6 +86,13 @@ class EnterpriseSandboxStore:
         self.pending_approvals: Dict[str, PendingApproval] = {}
         self.audit_ledger: List[AuditEntry] = []
         self.last_barge_in: Optional[Dict[str, Any]] = None
+        self.telemetry_series: List[Dict[str, Any]] = [
+            {"label": "-5m", "error_pct": 0.6, "p99_ms": 165},
+            {"label": "-4m", "error_pct": 1.9, "p99_ms": 340},
+            {"label": "-3m", "error_pct": 7.4, "p99_ms": 1480},
+            {"label": "-2m", "error_pct": 13.9, "p99_ms": 2610},
+            {"label": "-1m", "error_pct": 14.8, "p99_ms": 2840},
+        ]
 
         self.append_audit(
             actor="SystemBootstrap",
@@ -144,6 +151,7 @@ class EnterpriseSandboxStore:
             "pending_approvals": [p.model_dump() for p in self.pending_approvals.values()],
             "audit_ledger": [a.model_dump() for a in reversed(self.audit_ledger[-15:])],
             "last_barge_in": self.last_barge_in,
+            "telemetry_series": self.telemetry_series,
             "metrics": {
                 "mttr_saved_mins": round(mitigated_count * 38.5, 1),
                 "audit_entries": len(self.audit_ledger),

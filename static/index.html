@@ -258,6 +258,9 @@
           <button class="preset-btn" onclick="runPreset('Arey INC-2048 check karo aur rollback ready karo')">
             Hinglish P1 Command
           </button>
+          <button class="preset-btn" onclick="runPreset('Why did upi-checkout-gateway fail and what are the runbook steps?')">
+            Ask Gemini Follow-Up
+          </button>
           <button class="preset-btn" onclick="runPreset('Confirm approve rollback now')">
             Voice Confirm Approve
           </button>
@@ -307,7 +310,17 @@
       </div>
 
       <div class="card">
-        <h2><span>3. Connected Enterprise Systems (Live State)</span></h2>
+        <h2>
+          <span>3. Connected Enterprise Systems (Live State)</span>
+          <span id="telemetryStatus" class="badge">5xx Peak: 14.8%</span>
+        </h2>
+        <div style="margin-bottom:12px;background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:6px;">
+            <span><strong>Live BigQuery Telemetry:</strong> upi-checkout-gateway (5xx Error Rate %)</span>
+            <span>SLA Threshold: 2.0%</span>
+          </div>
+          <canvas id="telemetryChart" width="640" height="126" style="width:100%;height:110px;display:block;"></canvas>
+        </div>
         <div class="tabs">
           <button class="tab-btn active" onclick="switchTab('incidents', this)">BigQuery Incidents</button>
           <button class="tab-btn" onclick="switchTab('jira', this)">Jira Tickets</button>
@@ -337,6 +350,7 @@
           if (msg.type === "state") {
             currentState = msg.data;
             updateKpiBadge();
+            drawTelemetryChart();
             renderDataPanel();
           } else if (msg.type === "workflow_result") {
             renderWorkflowResult(msg.data);
@@ -477,18 +491,84 @@
       document.getElementById("replyBox").innerHTML = "<strong>Commander Agent:</strong> Sandbox reset to initial P1/P2 enterprise state.";
       highlightNodes([]);
       updateKpiBadge();
+      drawTelemetryChart();
       renderDataPanel();
     }
 
     function highlightNodes(trace) {
-      ["commander", "triage", "guardrail", "execution"].forEach(k => {
-        document.getElementById("node-" + k).classList.remove("active");
-      });
+      const order = ["commander", "triage", "guardrail", "execution"];
+      order.forEach(k => document.getElementById("node-" + k).classList.remove("active"));
       const joined = JSON.stringify(trace).toLowerCase();
-      if (joined.includes("commander")) document.getElementById("node-commander").classList.add("active");
-      if (joined.includes("triage")) document.getElementById("node-triage").classList.add("active");
-      if (joined.includes("guardrail")) document.getElementById("node-guardrail").classList.add("active");
-      if (joined.includes("execution")) document.getElementById("node-execution").classList.add("active");
+      let step = 0;
+      order.forEach(k => {
+        if (joined.includes(k)) {
+          setTimeout(() => document.getElementById("node-" + k).classList.add("active"), step * 110);
+          step += 1;
+        }
+      });
+    }
+
+    function drawTelemetryChart() {
+      const canvas = document.getElementById("telemetryChart");
+      if (!canvas || !currentState || !currentState.telemetry_series) return;
+      const pts = currentState.telemetry_series;
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 36, padR = 16, padT = 14, padB = 22;
+      const cw = w - padL - padR, ch = h - padT - padB;
+      const maxVal = 18;
+
+      // SLA 2% dashed line
+      const slaY = padT + ch - (2.0 / maxVal) * ch;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "#475569";
+      ctx.beginPath();
+      ctx.moveTo(padL, slaY);
+      ctx.lineTo(w - padR, slaY);
+      ctx.stroke();
+      ctx.restore();
+
+      const last = pts[pts.length - 1];
+      const isHealthy = last && last.error_pct <= 2.0;
+      const lineColor = isHealthy ? "#22c55e" : "#ef4444";
+      const badge = document.getElementById("telemetryStatus");
+      if (badge && last) {
+        badge.textContent = isHealthy ? `Healthy: ${last.error_pct}% (${last.p99_ms}ms)` : `5xx Spike: ${last.error_pct}%`;
+        badge.style.color = isHealthy ? "#86efac" : "#fca5a5";
+        badge.style.borderColor = isHealthy ? "#22c55e" : "#ef4444";
+      }
+
+      // Line + area
+      ctx.beginPath();
+      pts.forEach((pt, idx) => {
+        const x = padL + (pts.length > 1 ? (idx / (pts.length - 1)) * cw : cw / 2);
+        const y = padT + ch - (Math.min(pt.error_pct, maxVal) / maxVal) * ch;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Points & labels
+      ctx.font = "11px Inter, sans-serif";
+      pts.forEach((pt, idx) => {
+        const x = padL + (pts.length > 1 ? (idx / (pts.length - 1)) * cw : cw / 2);
+        const y = padT + ch - (Math.min(pt.error_pct, maxVal) / maxVal) * ch;
+        ctx.fillStyle = idx === pts.length - 1 ? lineColor : "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#93a4c7";
+        ctx.textAlign = "center";
+        ctx.fillText(pt.label, x, h - 5);
+        ctx.fillStyle = "#e6edf7";
+        ctx.fillText(`${pt.error_pct}%`, x, Math.max(11, y - 8));
+      });
     }
 
     function updateKpiBadge() {
@@ -499,6 +579,7 @@
     function renderWorkflowResult(data) {
       currentState = data.state_snapshot;
       updateKpiBadge();
+      drawTelemetryChart();
       const rtt = lastCommandStart ? `${Math.max(1, Math.round(performance.now() - lastCommandStart))}ms` : "ready";
       document.getElementById("langBadge").textContent = `Lang: ${data.detected_language} • ${rtt}`;
       document.getElementById("modeBadge").textContent = data.used_gemini_api ? "Gemini API Live" : "ADK A2A Sandbox";
@@ -514,6 +595,7 @@
             <div><strong>${m.sender}</strong> &rarr; <strong>${m.recipient}</strong> <span class="badge">${m.status}</span></div>
             <div style="margin-top:4px;">${m.intent}</div>
             ${m.payload && m.payload.bigquery_sql ? `<div class="mono" style="margin-top:6px;padding:6px;background:#070c18;border-radius:6px;">${m.payload.bigquery_sql}</div>` : ""}
+            ${m.payload && m.payload.bigquery_rows ? `<div style="margin-top:5px;font-size:11px;color:#86efac;"><strong>${m.payload.bigquery_source}:</strong> ${JSON.stringify(m.payload.bigquery_rows[0])}</div>` : ""}
           </div>
         `).join("");
       }
@@ -592,7 +674,7 @@
       }
     }
 
-    fetch("/api/state").then(r => r.json()).then(s => { currentState = s; updateKpiBadge(); renderDataPanel(); });
+    fetch("/api/state").then(r => r.json()).then(s => { currentState = s; updateKpiBadge(); drawTelemetryChart(); renderDataPanel(); });
   </script>
 </body>
 </html>

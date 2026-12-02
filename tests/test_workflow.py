@@ -50,6 +50,21 @@ class OpsPulseWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(len(data2["executed_actions"]), 3)
         self.assertEqual(data2["state_snapshot"]["incidents"][0]["status"], "MITIGATED")
         self.assertEqual(len(data2["state_snapshot"]["jira_tickets"]), 1)
+        self.assertEqual(data2["state_snapshot"]["telemetry_series"][-1]["error_pct"], 0.4)
+        self.assertIn("bigquery_rows", data1["a2a_trace"][0]["payload"])
+        self.assertIn("bigquery_source", data1["a2a_trace"][0]["payload"])
+
+    def test_qa_followup_uses_runbook_and_telemetry(self) -> None:
+        res = _run_coro(
+            voice_command(
+                VoiceCommandRequest(transcript="Why did upi-checkout-gateway fail and what are the runbook steps?")
+            )
+        )
+        data = json.loads(res.body.decode("utf-8"))
+        self.assertEqual(data["policy_assessment"]["risk_tier"], "LOW")
+        self.assertIsNone(data["pending_approval"])
+        self.assertIn("Redis", data["spoken_reply"])
+        self.assertIn("RB-UPI-04", data["spoken_reply"])
 
     def test_medium_risk_ticket_executes_without_hitl(self) -> None:
         res = _run_coro(

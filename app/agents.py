@@ -104,29 +104,33 @@ class GeminiCommanderBridge:
             return None
 
     async def extract_intent(
-        self, transcript: str, active_incidents: List[Dict[str, Any]], has_pending: bool
+        self,
+        transcript: str,
+        active_incidents: List[Dict[str, Any]],
+        has_pending: bool,
+        runbooks: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Dict[str, Any], bool]:
-        fallback = self._deterministic_intent(transcript, has_pending)
+        fallback = self._deterministic_intent(transcript, has_pending, active_incidents, runbooks)
         has_cloud_iam = bool(self.gcp_project and os.getenv("K_SERVICE"))
         if (not self.api_key and not has_cloud_iam) or os.getenv("OPSPULSE_OFFLINE") == "1":
             return fallback, False
 
         system_prompt = (
             "You are the Commander Agent of OpsPulse Live (Gemini Enterprise Voice Ops). "
-            "Given an operator's English/Hindi/Hinglish voice command, return strict JSON with keys: "
-            "action_type ('triage'|'rollback_and_notify'|'create_ticket'|'approve_pending'|'reject_pending'|'status_summary'), "
+            "Given an operator's English/Hindi/Hinglish voice command and live enterprise telemetry/runbooks, "
+            "return strict JSON with keys: "
+            "action_type ('triage'|'rollback_and_notify'|'create_ticket'|'approve_pending'|'reject_pending'|'status_summary'|'qa_query'), "
             "target_incident ('INC-2048'|'INC-2049'|null), "
             "detected_language ('en-IN'|'hi-Latn'|'hi-IN'), "
-            "operator_summary (short 1-sentence summary)."
+            "operator_summary (short 1-sentence summary), "
+            "spoken_reply (concise 1-2 sentence voice response strictly grounded in the provided incidents and runbooks, matching the user's language)."
         )
         user_prompt = json.dumps(
             {
                 "transcript": transcript,
                 "has_pending_approval": has_pending,
-                "incidents": [
-                    {"id": i["incident_id"], "service": i["service"], "severity": i["severity"]}
-                    for i in active_incidents
-                ],
+                "incidents": active_incidents,
+                "runbooks": runbooks or {},
             }
         )
         body = {
@@ -157,9 +161,15 @@ class GeminiCommanderBridge:
         self.last_error = " | ".join(errors) if errors else None
         return fallback, False
 
-    def _deterministic_intent(self, transcript: str, has_pending: bool) -> Dict[str, Any]:
+    def _deterministic_intent(
+        self,
+        transcript: str,
+        has_pending: bool,
+        active_incidents: Optional[List[Dict[str, Any]]] = None,
+        runbooks: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         lower = transcript.lower()
-        hinglish_markers = ("karo", "banao", "haan", "ruko", "batao", "kya", "chalu", "band", "dikhao")
+        hinglish_markers = ("karo", "banao", "haan", "ruko", "batao", "kya", "chalu", "band", "dikhao", "kyu")
         detected_language = "hi-Latn" if any(w in lower for w in hinglish_markers) else "en-IN"
 
         if has_pending and any(w in lower for w in ("confirm", "approve", "haan", "yes", "proceed", "kar do")):
@@ -185,21 +195,37 @@ class GeminiCommanderBridge:
             action_type = "create_ticket"
         elif any(w in lower for w in ("status", "summary", "kya chal", "overview", "list")):
             action_type = "status_summary"
+        elif any(w in lower for w in ("why", "cause", "reason", "redis", "runbook", "explain", "how", "kyu", "steps")):
+            action_type = "qa_query"
         else:
             action_type = "triage"
+
+        spoken_reply = None
+        if action_type == "qa_query" and active_incidents:
+            inc = next((i for i in active_incidents if i["incident_id"] == target), active_incidents[0])
+            rb = (runbooks or {}).get(inc.get("runbook_id", ""), {})
+            steps = "; ".join(rb.get("steps", [])[:2])
+            spoken_reply = (
+                f"{inc['incident_id']} on {inc['service']} is triggered by {inc['suspected_commit']}, "
+                f"causing {inc['error_rate_pct']} percent errors and {inc['revenue_at_risk_inr_per_min']} rupees per minute risk. "
+                f"Runbook {inc['runbook_id']} ({rb.get('title', 'Mitigation')}): {steps}."
+            )
 
         return {
             "action_type": action_type,
             "target_incident": target,
             "detected_language": detected_language,
             "operator_summary": f"Parsed {action_type} for {target}.",
+            "spoken_reply": spoken_reply,
         }
 
 
 class TriageKnowledgeAgent:
-    """Queries simulated BigQuery telemetry & Knowledge Catalog runbooks."""
+    """Queries BigQuery telemetry (live or sandbox) & Knowledge Catalog runbooks."""
 
     def investigate(self, store: EnterpriseSandboxStore, incident_id: Optional[str]) -> Dict[str, Any]:
+        from app.cloud_connectors import query_bigquery_telemetry
+
         incident = next(
             (i for i in store.incidents if i["incident_id"] == incident_id),
             store.incidents[0],
@@ -211,10 +237,18 @@ class TriageKnowledgeAgent:
             f"FROM `prod_ops.gateway_metrics_1m` WHERE service='{incident['service']}' "
             "AND ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 15 MINUTE) GROUP BY service;"
         )
+        fallback_row = {
+            "service": incident["service"],
+            "err_pct": incident["error_rate_pct"],
+            "p99_ms": incident["p99_latency_ms"],
+        }
+        bq_result = query_bigquery_telemetry(bigquery_sql, fallback_row)
         return {
             "incident": incident,
             "runbook": runbook,
             "bigquery_sql": bigquery_sql,
+            "bigquery_source": bq_result["source"],
+            "bigquery_rows": bq_result["rows"],
         }
 
 
@@ -223,7 +257,7 @@ class PolicyGuardrailAgent:
 
     def evaluate(self, action_type: str, incident: Dict[str, Any]) -> PolicyAssessment:
         if action_type == "rollback_and_notify" or (
-            incident["severity"] == "P1" and action_type not in ("status_summary", "triage")
+            incident["severity"] == "P1" and action_type not in ("status_summary", "triage", "qa_query")
         ):
             return PolicyAssessment(
                 risk_tier=RiskTier.HIGH,
@@ -277,6 +311,8 @@ class WorkflowExecutionAgent:
             incident["status"] = "MITIGATED"
             incident["error_rate_pct"] = 0.4
             incident["p99_latency_ms"] = 142
+            store.telemetry_series.append({"label": "Rollback", "error_pct": 2.1, "p99_ms": 420})
+            store.telemetry_series.append({"label": "Now", "error_pct": 0.4, "p99_ms": 142})
             actions.append("Rolled back upi-checkout-gateway -> rel-v4.19.1 (error rate dropped 14.8% -> 0.4%)")
         elif include_rollback:
             incident["status"] = "MITIGATED"
@@ -327,9 +363,12 @@ class OpsPulseOrchestrator:
     ) -> WorkflowResponse:
         session_id = _new_id("SES")
         has_pending = len(self.store.pending_approvals) > 0
-        intent, used_gemini = await self.gemini.extract_intent(transcript, self.store.incidents, has_pending)
+        intent, used_gemini = await self.gemini.extract_intent(
+            transcript, self.store.incidents, has_pending, runbooks=self.store.runbooks
+        )
         action_type = intent.get("action_type", "triage")
         detected_language = intent.get("detected_language", "en-IN")
+        gemini_spoken_reply = intent.get("spoken_reply")
 
         self.store.append_audit(
             actor=operator,
@@ -383,6 +422,8 @@ class OpsPulseOrchestrator:
                     "error_rate_pct": incident["error_rate_pct"],
                     "revenue_at_risk_inr_per_min": incident["revenue_at_risk_inr_per_min"],
                     "bigquery_sql": triage_result["bigquery_sql"],
+                    "bigquery_source": triage_result.get("bigquery_source"),
+                    "bigquery_rows": triage_result.get("bigquery_rows"),
                 },
             )
         )
@@ -474,12 +515,17 @@ class OpsPulseOrchestrator:
             reply = f"Done. Policy cleared for {incident['incident_id']}. " + "; ".join(executed) + "."
         elif action_type == "status_summary":
             open_count = sum(1 for i in self.store.incidents if i["status"] == "OPEN")
-            reply = (
+            reply = gemini_spoken_reply or (
                 f"There are {open_count} open incidents. Highest priority is {self.store.incidents[0]['incident_id']} "
                 f"on {self.store.incidents[0]['service']} at {self.store.incidents[0]['error_rate_pct']} percent error rate."
             )
+        elif action_type == "qa_query":
+            reply = gemini_spoken_reply or (
+                f"{incident['incident_id']} ({incident['service']}) is caused by {incident['suspected_commit']}. "
+                f"Recommended mitigation: {incident['recommended_action']}"
+            )
         else:
-            reply = (
+            reply = gemini_spoken_reply or (
                 f"BigQuery triage for {incident['incident_id']} ({incident['service']}): "
                 f"error rate {incident['error_rate_pct']} percent, p99 latency {incident['p99_latency_ms']} milliseconds, "
                 f"suspected commit {incident['suspected_commit']}. Recommended action: {incident['recommended_action']}"
