@@ -104,6 +104,20 @@ class OpsPulseWorkflowTests(unittest.TestCase):
         self.assertEqual(card_data["protocol"], "A2A/1.0")
         self.assertEqual(len(card_data["agents"]), 4)
         self.assertIn("gemini_live_model", conn_data)
+        self.assertIn("gemini_auth_mode", conn_data)
+
+    def test_vertex_express_and_ai_studio_endpoint_routing(self) -> None:
+        from app.agents import GeminiCommanderBridge
+
+        bridge = GeminiCommanderBridge()
+        bridge.api_key = "AQ.test-express-key"
+        url_vx, hdr_vx = bridge._build_endpoint_and_headers()
+        self.assertIn("aiplatform.googleapis.com", url_vx)
+        self.assertEqual(hdr_vx["x-goog-api-key"], "AQ.test-express-key")
+
+        bridge.api_key = "AIzaTestStudioKey"
+        url_ai, _ = bridge._build_endpoint_and_headers()
+        self.assertIn("generativelanguage.googleapis.com", url_ai)
 
 
 if __name__ == "__main__":

@@ -27,11 +27,29 @@ def _new_id(prefix: str) -> str:
 
 
 class GeminiCommanderBridge:
-    """Calls Gemini REST API when GEMINI_API_KEY is set; otherwise uses deterministic NLU."""
+    """Calls Vertex Express (AQ.) or AI Studio (AIza) Gemini REST API when GEMINI_API_KEY is set."""
 
     def __init__(self) -> None:
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
         self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+    def _build_endpoint_and_headers(self) -> Tuple[str, Dict[str, str]]:
+        if self.api_key.startswith("AQ."):
+            url = (
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+                f"{self.model}:generateContent"
+            )
+            headers = {
+                "x-goog-api-key": self.api_key,
+                "Content-Type": "application/json",
+            }
+            return url, headers
+
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:generateContent?key={self.api_key}"
+        )
+        return url, {"Content-Type": "application/json"}
 
     async def extract_intent(
         self, transcript: str, active_incidents: List[Dict[str, Any]], has_pending: bool
@@ -58,10 +76,7 @@ class GeminiCommanderBridge:
                 ],
             }
         )
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
-        )
+        url, headers = self._build_endpoint_and_headers()
         body = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -73,7 +88,7 @@ class GeminiCommanderBridge:
         try:
             timeout = httpx.Timeout(5.0, connect=2.0)
             async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.post(url, json=body)
+                resp = await client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
                 data = resp.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"]

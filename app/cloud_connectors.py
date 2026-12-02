@@ -10,8 +10,11 @@ import httpx
 
 def connector_status() -> Dict[str, Any]:
     """Return runtime status of live cloud and external connectors."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    auth_mode = "vertex_express" if api_key.startswith("AQ.") else ("ai_studio" if api_key else "none")
     return {
-        "gemini_api_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "gemini_api_configured": bool(api_key),
+        "gemini_auth_mode": auth_mode,
         "gemini_live_model": os.getenv("GEMINI_LIVE_MODEL", "gemini-2.0-flash-live-001"),
         "gcp_project_id": os.getenv("GCP_PROJECT_ID", "sandbox-local"),
         "bigquery_live": os.getenv("ENABLE_REAL_BIGQUERY") == "1",
