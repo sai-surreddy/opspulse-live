@@ -42,17 +42,29 @@ class GeminiCommanderBridge:
     def _candidate_requests(self, access_token: Optional[str] = None) -> List[Tuple[str, Dict[str, str]]]:
         candidates: List[Tuple[str, Dict[str, str]]] = []
         if access_token and self.gcp_project:
+            bearer = {
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            }
+            # Try global Vertex AI endpoint first, then us-central1, then configured region
             candidates.append(
                 (
-                    f"https://{self.gcp_region}-aiplatform.googleapis.com/v1/projects/"
-                    f"{self.gcp_project}/locations/{self.gcp_region}/publishers/google/models/"
+                    f"https://aiplatform.googleapis.com/v1/projects/"
+                    f"{self.gcp_project}/locations/global/publishers/google/models/"
                     f"{self.model}:generateContent",
-                    {
-                        "Authorization": f"Bearer {access_token}",
-                        "Content-Type": "application/json",
-                    },
+                    bearer,
                 )
             )
+            for reg in dict.fromkeys(["us-central1", self.gcp_region]):
+                if reg and reg != "global":
+                    candidates.append(
+                        (
+                            f"https://{reg}-aiplatform.googleapis.com/v1/projects/"
+                            f"{self.gcp_project}/locations/{reg}/publishers/google/models/"
+                            f"{self.model}:generateContent",
+                            bearer,
+                        )
+                    )
 
         if self.api_key:
             headers = {
