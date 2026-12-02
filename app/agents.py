@@ -41,30 +41,32 @@ class GeminiCommanderBridge:
 
     def _candidate_requests(self, access_token: Optional[str] = None) -> List[Tuple[str, Dict[str, str]]]:
         candidates: List[Tuple[str, Dict[str, str]]] = []
+        models = list(dict.fromkeys([self.model, "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"]))
         if access_token and self.gcp_project:
             bearer = {
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
             }
-            # Try global Vertex AI endpoint first, then us-central1, then configured region
-            candidates.append(
-                (
-                    f"https://aiplatform.googleapis.com/v1/projects/"
-                    f"{self.gcp_project}/locations/global/publishers/google/models/"
-                    f"{self.model}:generateContent",
-                    bearer,
-                )
-            )
-            for reg in dict.fromkeys(["us-central1", self.gcp_region]):
-                if reg and reg != "global":
-                    candidates.append(
-                        (
-                            f"https://{reg}-aiplatform.googleapis.com/v1/projects/"
-                            f"{self.gcp_project}/locations/{reg}/publishers/google/models/"
-                            f"{self.model}:generateContent",
-                            bearer,
-                        )
+            for model in models:
+                # Try global Vertex AI endpoint first, then us-central1, then configured region
+                candidates.append(
+                    (
+                        f"https://aiplatform.googleapis.com/v1/projects/"
+                        f"{self.gcp_project}/locations/global/publishers/google/models/"
+                        f"{model}:generateContent",
+                        bearer,
                     )
+                )
+                for reg in dict.fromkeys(["us-central1", self.gcp_region]):
+                    if reg and reg != "global":
+                        candidates.append(
+                            (
+                                f"https://{reg}-aiplatform.googleapis.com/v1/projects/"
+                                f"{self.gcp_project}/locations/{reg}/publishers/google/models/"
+                                f"{model}:generateContent",
+                                bearer,
+                            )
+                        )
 
         if self.api_key:
             headers = {

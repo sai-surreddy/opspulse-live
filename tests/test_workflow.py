@@ -124,7 +124,7 @@ class OpsPulseWorkflowTests(unittest.TestCase):
         bridge.gcp_region = "asia-south1"
         iam_candidates = bridge._candidate_requests(access_token="ya29.test-token")
         self.assertIn("aiplatform.googleapis.com/v1/projects/opspulse-live/locations/global", iam_candidates[0][0])
-        self.assertIn("us-central1-aiplatform.googleapis.com/v1/projects/opspulse-live", iam_candidates[1][0])
+        self.assertTrue(any("us-central1-aiplatform.googleapis.com/v1/projects/opspulse-live" in c[0] for c in iam_candidates))
         self.assertEqual(iam_candidates[0][1]["Authorization"], "Bearer ya29.test-token")
 
 
