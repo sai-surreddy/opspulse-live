@@ -111,9 +111,10 @@ class OpsPulseWorkflowTests(unittest.TestCase):
 
         bridge = GeminiCommanderBridge()
         bridge.api_key = "AQ.test-express-key"
-        url_vx, hdr_vx = bridge._build_endpoint_and_headers()
-        self.assertIn("aiplatform.googleapis.com", url_vx)
-        self.assertEqual(hdr_vx["x-goog-api-key"], "AQ.test-express-key")
+        candidates = bridge._candidate_requests()
+        self.assertIn("aiplatform.googleapis.com", candidates[0][0])
+        self.assertIn("generativelanguage.googleapis.com", candidates[1][0])
+        self.assertEqual(candidates[0][1]["x-goog-api-key"], "AQ.test-express-key")
 
         bridge.api_key = "AIzaTestStudioKey"
         url_ai, _ = bridge._build_endpoint_and_headers()

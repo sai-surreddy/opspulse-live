@@ -35,22 +35,26 @@ class GeminiCommanderBridge:
         self.last_error: Optional[str] = None
 
     def _build_endpoint_and_headers(self) -> Tuple[str, Dict[str, str]]:
-        if self.api_key.startswith("AQ."):
-            url = (
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/"
-                f"{self.model}:generateContent"
-            )
-            headers = {
-                "x-goog-api-key": self.api_key,
-                "Content-Type": "application/json",
-            }
-            return url, headers
+        return self._candidate_requests()[0]
 
-        url = (
+    def _candidate_requests(self) -> List[Tuple[str, Dict[str, str]]]:
+        headers = {
+            "x-goog-api-key": self.api_key,
+            "Content-Type": "application/json",
+        }
+        ai_studio = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
+            f"{self.model}:generateContent",
+            headers,
         )
-        return url, {"Content-Type": "application/json"}
+        vertex_express = (
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+            f"{self.model}:generateContent",
+            headers,
+        )
+        if self.api_key.startswith("AQ."):
+            return [vertex_express, ai_studio]
+        return [ai_studio, vertex_express]
 
     async def extract_intent(
         self, transcript: str, active_incidents: List[Dict[str, Any]], has_pending: bool
@@ -77,7 +81,6 @@ class GeminiCommanderBridge:
                 ],
             }
         )
-        url, headers = self._build_endpoint_and_headers()
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -86,20 +89,23 @@ class GeminiCommanderBridge:
                 "responseMimeType": "application/json",
             },
         }
-        try:
-            timeout = httpx.Timeout(12.0, connect=3.0)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.post(url, headers=headers, json=body)
-                resp.raise_for_status()
-                data = resp.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(text)
-                if "action_type" in parsed:
-                    self.last_error = None
-                    return parsed, True
-        except Exception as exc:
-            self.last_error = f"{type(exc).__name__}: {str(exc)[:220]}"
+        errors: List[str] = []
+        timeout = httpx.Timeout(12.0, connect=3.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for url, headers in self._candidate_requests():
+                try:
+                    resp = await client.post(url, headers=headers, json=body)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    text = data["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = json.loads(text)
+                    if "action_type" in parsed:
+                        self.last_error = None
+                        return parsed, True
+                except Exception as exc:
+                    errors.append(f"{url.split('/')[2]}: {type(exc).__name__} {str(exc)[:140]}")
 
+        self.last_error = " | ".join(errors) if errors else None
         return fallback, False
 
     def _deterministic_intent(self, transcript: str, has_pending: bool) -> Dict[str, Any]:
