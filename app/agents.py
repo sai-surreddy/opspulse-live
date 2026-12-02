@@ -32,6 +32,7 @@ class GeminiCommanderBridge:
     def __init__(self) -> None:
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
         self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.last_error: Optional[str] = None
 
     def _build_endpoint_and_headers(self) -> Tuple[str, Dict[str, str]]:
         if self.api_key.startswith("AQ."):
@@ -78,7 +79,7 @@ class GeminiCommanderBridge:
         )
         url, headers = self._build_endpoint_and_headers()
         body = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "temperature": 0.1,
@@ -86,7 +87,7 @@ class GeminiCommanderBridge:
             },
         }
         try:
-            timeout = httpx.Timeout(5.0, connect=2.0)
+            timeout = httpx.Timeout(12.0, connect=3.0)
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
@@ -94,9 +95,10 @@ class GeminiCommanderBridge:
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
                 parsed = json.loads(text)
                 if "action_type" in parsed:
+                    self.last_error = None
                     return parsed, True
-        except Exception:
-            pass
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {str(exc)[:220]}"
 
         return fallback, False
 

@@ -60,7 +60,9 @@ async def a2a_agents(request: Request) -> JSONResponse:
 
 @app.get("/api/connectors")
 async def get_connectors() -> JSONResponse:
-    return JSONResponse(connector_status())
+    status = connector_status()
+    status["last_gemini_error"] = orchestrator.gemini.last_error
+    return JSONResponse(status)
 
 
 @app.websocket("/ws/gemini-live")
