@@ -23,11 +23,13 @@ flowchart LR
 
 ---
 
-## Key Prototype Capabilities
-- **Gemini Live API Bridge (`/ws/gemini-live`):** Bidirectional `BidiGenerateContent` WebSocket relay with tool declarations (`run_opspulse_workflow`, `verify_voice_approval`) and `<150ms` barge-in.
+## Key Prototype Capabilities (v2.0)
+- **Multimodal Gemini Vision Triage (`/api/analyze-screenshot`):** Drag, paste (`Ctrl+V`), or upload any error screenshot/Grafana spike—Vertex AI Gemini Vision diagnoses root cause and injects a governed incident into the A2A mesh.
+- **Live Chaos & Self-Healing Canary (`/demo-target/checkout`):** Built-in microservice endpoint that emits real `HTTP 500` faults under chaos (`rel-v4.19.2`) and self-heals to `HTTP 200 OK` (`rel-v4.19.1`) upon Voice HITL approval.
+- **Studio Neural2 Indian Voice (`/api/tts`) & Gemini Live (`/ws/gemini-live`):** Synthesizes `en-IN-Neural2-A` / `hi-IN-Neural2-A` MP3 voice responses via Google Cloud TTS with instant `<150ms` barge-in cancellation.
+- **Interactive Agent Designer Policy Gate (`/api/policy-config`):** Live revenue-risk threshold slider, medium-risk automation toggle, and live Slack/Discord/Webhook URL connector.
 - **Standard A2A Agent Card (`/.well-known/agent.json` & `/api/a2a/agents`):** Publishes `A2A/1.0` capabilities, 4 specialist agents, and skills.
-- **Policy-as-Code & Voice HITL Gate:** Deterministic risk scoring (`LOW`/`MEDIUM`/`HIGH`) pauses destructive production rollbacks for explicit spoken/UI confirmation.
-- **Google Cloud & SaaS Connectors:** Optional live Slack webhook notifications (`SLACK_WEBHOOK_URL`), Firestore Audit Ledger (`ENABLE_FIRESTORE=1`), and BigQuery dataset schema ([`scripts/setup_bigquery.sql`](scripts/setup_bigquery.sql)).
+- **Google Cloud & SaaS Connectors:** Optional live GitHub Issues (`GITHUB_TOKEN`), Slack/Discord webhook (`SLACK_WEBHOOK_URL`), Firestore Audit Ledger (`ENABLE_FIRESTORE=1`), and BigQuery dataset schema ([`scripts/setup_bigquery.sql`](scripts/setup_bigquery.sql)).
 
 ---
 

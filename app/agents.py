@@ -17,6 +17,7 @@ from app.models import (
     ApprovalDecisionRequest,
     PendingApproval,
     PolicyAssessment,
+    PolicyConfig,
     RiskTier,
     WorkflowResponse,
 )
@@ -103,6 +104,31 @@ class GeminiCommanderBridge:
         except Exception:
             return None
 
+    async def fetch_access_token(self) -> Optional[str]:
+        if not (self.gcp_project and os.getenv("K_SERVICE")) or os.getenv("OPSPULSE_OFFLINE") == "1":
+            return None
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            return await self._fetch_cloud_run_token(client)
+
+    async def post_gemini_json(self, body: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        errors: List[str] = []
+        timeout = httpx.Timeout(12.0, connect=3.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            token = await self._fetch_cloud_run_token(client)
+            for url, headers in self._candidate_requests(access_token=token):
+                try:
+                    resp = await client.post(url, headers=headers, json=body)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    text = data["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = json.loads(text)
+                    self.last_error = None
+                    return parsed, True
+                except Exception as exc:
+                    errors.append(f"{url.split('/')[2]}: {type(exc).__name__} {str(exc)[:140]}")
+        self.last_error = " | ".join(errors) if errors else None
+        return None, False
+
     async def extract_intent(
         self,
         transcript: str,
@@ -141,24 +167,9 @@ class GeminiCommanderBridge:
                 "responseMimeType": "application/json",
             },
         }
-        errors: List[str] = []
-        timeout = httpx.Timeout(12.0, connect=3.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            token = await self._fetch_cloud_run_token(client)
-            for url, headers in self._candidate_requests(access_token=token):
-                try:
-                    resp = await client.post(url, headers=headers, json=body)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = json.loads(text)
-                    if "action_type" in parsed:
-                        self.last_error = None
-                        return parsed, True
-                except Exception as exc:
-                    errors.append(f"{url.split('/')[2]}: {type(exc).__name__} {str(exc)[:140]}")
-
-        self.last_error = " | ".join(errors) if errors else None
+        parsed, ok = await self.post_gemini_json(body)
+        if ok and isinstance(parsed, dict) and "action_type" in parsed:
+            return parsed, True
         return fallback, False
 
     def _deterministic_intent(
@@ -255,25 +266,36 @@ class TriageKnowledgeAgent:
 class PolicyGuardrailAgent:
     """Deterministic Policy-as-Code & Blast-Radius Risk Assessor."""
 
-    def evaluate(self, action_type: str, incident: Dict[str, Any]) -> PolicyAssessment:
+    def evaluate(
+        self, action_type: str, incident: Dict[str, Any], policy_config: Optional[PolicyConfig] = None
+    ) -> PolicyAssessment:
+        cfg = policy_config or PolicyConfig()
+        rev_risk = int(incident.get("revenue_at_risk_inr_per_min", 0))
+        is_read_only = action_type in ("status_summary", "triage", "qa_query")
+
         if action_type == "rollback_and_notify" or (
-            incident["severity"] == "P1" and action_type not in ("status_summary", "triage", "qa_query")
+            not is_read_only and (incident["severity"] == "P1" or rev_risk >= cfg.hitl_revenue_threshold_inr_per_min)
         ):
             return PolicyAssessment(
                 risk_tier=RiskTier.HIGH,
                 requires_hitl=True,
-                policy_rule="POL-PROD-01: Production Rollback & Executive Escalation Guardrail",
-                blast_radius=f"Production service `{incident['service']}` ({incident['region']}) — INR {incident['revenue_at_risk_inr_per_min']}/min impact",
-                rationale="Production binary/config rollback requires explicit Voice Human-in-the-Loop confirmation.",
+                policy_rule=f"POL-PROD-01: Revenue Risk >= INR {cfg.hitl_revenue_threshold_inr_per_min}/min or Prod Rollback",
+                blast_radius=f"Production service `{incident['service']}` ({incident['region']}) — INR {rev_risk}/min impact",
+                rationale="Production mutation exceeds autonomous policy threshold; Voice HITL confirmation required.",
             )
 
         if action_type == "create_ticket":
+            requires_hitl = not cfg.auto_execute_medium_tickets
             return PolicyAssessment(
                 risk_tier=RiskTier.MEDIUM,
-                requires_hitl=False,
+                requires_hitl=requires_hitl,
                 policy_rule="POL-OPS-03: Automated Non-Destructive Ticketing",
                 blast_radius=f"Creates Jira & Slack thread for {incident['incident_id']} (read/notify only).",
-                rationale="No production state mutation; safe for autonomous A2A execution.",
+                rationale=(
+                    "Agent Designer policy set to require HITL for medium tickets."
+                    if requires_hitl
+                    else "No production state mutation; safe for autonomous A2A execution."
+                ),
             )
 
         return PolicyAssessment(
@@ -311,11 +333,21 @@ class WorkflowExecutionAgent:
             incident["status"] = "MITIGATED"
             incident["error_rate_pct"] = 0.4
             incident["p99_latency_ms"] = 142
+            store.target_service_state.update(
+                {
+                    "version": "rel-v4.19.1",
+                    "chaos_active": False,
+                    "last_http_status": 200,
+                    "last_latency_ms": 38,
+                    "probes_ok": store.target_service_state.get("probes_ok", 0) + 1,
+                }
+            )
             store.telemetry_series.append({"label": "Rollback", "error_pct": 2.1, "p99_ms": 420})
             store.telemetry_series.append({"label": "Now", "error_pct": 0.4, "p99_ms": 142})
-            actions.append("Rolled back upi-checkout-gateway -> rel-v4.19.1 (error rate dropped 14.8% -> 0.4%)")
+            actions.append("Rolled back live /demo-target/checkout -> rel-v4.19.1 (HTTP 500 -> 200 OK, err 0.4%)")
         elif include_rollback:
             incident["status"] = "MITIGATED"
+            store.telemetry_series.append({"label": "Now", "error_pct": 0.5, "p99_ms": 150})
             actions.append(f"Applied automated mitigation runbook {incident['runbook_id']} on {incident['service']}")
 
         slack_msg = {
@@ -329,15 +361,24 @@ class WorkflowExecutionAgent:
         }
         store.slack_messages.append(slack_msg)
         try:
-            from app.cloud_connectors import post_slack_webhook
+            from app.cloud_connectors import create_github_issue, post_slack_webhook
 
-            sent_live = post_slack_webhook(slack_msg["channel"], slack_msg["text"])
+            sent_live = post_slack_webhook(
+                slack_msg["channel"], slack_msg["text"], webhook_override=store.custom_webhook_url or None
+            )
+            gh_url = create_github_issue(
+                f"[{incident['severity']}] {incident['incident_id']} — {incident['service']}",
+                f"Automated A2A Incident by OpsPulse Live.\n\n- Ticket: `{ticket_id}`\n- Action: {incident['recommended_action']}",
+            )
         except Exception:
             sent_live = False
+            gh_url = None
         slack_note = f"Posted update to Slack {slack_msg['channel']}" + (
             " (live webhook)" if sent_live else ""
         )
         actions.append(slack_note)
+        if gh_url:
+            actions.append(f"Opened GitHub Issue: {gh_url}")
 
         store.append_audit(
             actor=AgentRole.EXECUTION.value,
@@ -429,7 +470,7 @@ class OpsPulseOrchestrator:
         )
 
         # Step 2: Triage -> Policy Guardrail Agent
-        policy = self.guardrail.evaluate(action_type, incident)
+        policy = self.guardrail.evaluate(action_type, incident, self.store.policy_config)
         a2a_trace.append(
             A2AMessage(
                 id=_new_id("A2A"),
@@ -666,5 +707,107 @@ class OpsPulseOrchestrator:
                     status="INTERRUPTED",
                 )
             ],
+            state_snapshot=self.store.snapshot(),
+        )
+
+    async def handle_screenshot_triage(
+        self,
+        image_base64: str,
+        mime_type: str,
+        prompt: str,
+        operator: str = "oncall-lead@enterprise.in",
+    ) -> WorkflowResponse:
+        from app.vision_triage import analyze_error_screenshot
+
+        session_id = _new_id("VIS")
+        extracted, used_gemini = await analyze_error_screenshot(self.gemini, image_base64, mime_type, prompt)
+        inc_id = f"INC-VIS-{300 + len(self.store.incidents)}"
+        new_inc = {
+            "incident_id": inc_id,
+            "service": extracted["service"],
+            "region": "asia-south1 (Vision Ingested)",
+            "severity": extracted["severity"],
+            "error_rate_pct": extracted["error_rate_pct"],
+            "p99_latency_ms": extracted["p99_latency_ms"],
+            "revenue_at_risk_inr_per_min": extracted["revenue_at_risk_inr_per_min"],
+            "suspected_commit": extracted["suspected_commit"],
+            "sla_breach_in_mins": 8,
+            "runbook_id": "RB-UPI-04",
+            "recommended_action": extracted["recommended_action"],
+            "status": "OPEN",
+        }
+        self.store.incidents.insert(0, new_inc)
+        self.store.deployments[new_inc["service"]] = extracted["suspected_commit"].split(" ")[0]
+        self.store.telemetry_series.append(
+            {"label": "Vision", "error_pct": new_inc["error_rate_pct"], "p99_ms": new_inc["p99_latency_ms"]}
+        )
+        self.store.append_audit(
+            actor=operator,
+            event_type="MULTIMODAL_VISION_INGEST",
+            summary=f"Diagnosed screenshot into {inc_id} ({new_inc['service']}) at {new_inc['error_rate_pct']}% errors.",
+            metadata={"used_gemini_vision": used_gemini},
+        )
+
+        policy = self.guardrail.evaluate("rollback_and_notify", new_inc, self.store.policy_config)
+        a2a_trace = [
+            A2AMessage(
+                id=_new_id("A2A"),
+                sender=AgentRole.COMMANDER,
+                recipient=AgentRole.TRIAGE,
+                intent=f"Gemini Multimodal Vision extracted {inc_id} from screenshot",
+                payload=extracted,
+            ),
+            A2AMessage(
+                id=_new_id("A2A"),
+                sender=AgentRole.TRIAGE,
+                recipient=AgentRole.GUARDRAIL,
+                intent=f"Evaluate policy & blast radius for {inc_id}",
+                payload=policy.model_dump(),
+            ),
+        ]
+
+        pending = None
+        if policy.requires_hitl:
+            approval_id = _new_id("APR")
+            planned = [
+                f"Execute remediation: {new_inc['recommended_action']}",
+                f"Create {new_inc['severity']} Jira incident for {inc_id}",
+                "Broadcast Vision RCA summary to Slack #war-room-payments",
+            ]
+            spoken = (
+                f"{extracted['spoken_summary']} Policy Guardrail flagged {policy.risk_tier.value} risk. "
+                "Say 'Confirm Approve' or click Confirm & Execute to mitigate."
+            )
+            pending = PendingApproval(
+                approval_id=approval_id,
+                incident_id=inc_id,
+                action_summary=f"Mitigate {new_inc['service']} + Jira + Slack",
+                spoken_prompt=spoken,
+                policy=policy,
+                planned_actions=planned,
+            )
+            self.store.pending_approvals[approval_id] = pending
+            a2a_trace.append(
+                A2AMessage(
+                    id=_new_id("A2A"),
+                    sender=AgentRole.GUARDRAIL,
+                    recipient=AgentRole.COMMANDER,
+                    intent="Hold Vision-diagnosed remediation pending Voice HITL confirmation",
+                    payload={"approval_id": approval_id},
+                    status="AWAITING_HITL",
+                )
+            )
+        else:
+            spoken = extracted["spoken_summary"]
+
+        return WorkflowResponse(
+            session_id=session_id,
+            spoken_reply=spoken,
+            detected_language="en-IN",
+            used_gemini_api=used_gemini,
+            a2a_trace=a2a_trace,
+            policy_assessment=policy,
+            pending_approval=pending,
+            executed_actions=[],
             state_snapshot=self.store.snapshot(),
         )

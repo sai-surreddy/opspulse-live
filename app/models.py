@@ -21,6 +21,19 @@ class AgentRole(str, Enum):
     EXECUTION = "Workflow Execution Agent (Jira/Slack/Ops)"
 
 
+class PolicyConfig(BaseModel):
+    hitl_revenue_threshold_inr_per_min: int = 10000
+    auto_execute_medium_tickets: bool = True
+    daily_spend_cap_usd: float = 25.0
+
+
+class PolicyConfigUpdateRequest(BaseModel):
+    hitl_revenue_threshold_inr_per_min: int = 10000
+    auto_execute_medium_tickets: bool = True
+    daily_spend_cap_usd: float = 25.0
+    custom_webhook_url: Optional[str] = None
+
+
 class A2AMessage(BaseModel):
     id: str
     timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -63,6 +76,18 @@ class VoiceCommandRequest(BaseModel):
     transcript: str
     language_hint: str = "en-IN"
     operator: str = "oncall-lead@enterprise.in"
+
+
+class ScreenshotAnalysisRequest(BaseModel):
+    image_base64: str
+    mime_type: str = "image/png"
+    prompt: str = "Diagnose this error screenshot, identify root cause, and initiate mitigation workflow."
+    operator: str = "oncall-lead@enterprise.in"
+
+
+class TtsRequest(BaseModel):
+    text: str
+    language: str = "en-IN"
 
 
 class ApprovalDecisionRequest(BaseModel):

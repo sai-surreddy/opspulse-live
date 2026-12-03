@@ -8,17 +8,30 @@ os.environ["OPSPULSE_OFFLINE"] = "1"
 
 from app.main import (
     a2a_agent_card,
+    analyze_screenshot,
     approve,
     barge_in,
+    demo_target_checkout,
     get_connectors,
     health,
     index,
+    inject_target_chaos,
     orchestrator,
     pitch_deck,
+    probe_target_service,
     store,
+    text_to_speech,
+    update_policy_config,
     voice_command,
 )
-from app.models import ApprovalDecisionRequest, BargeInRequest, VoiceCommandRequest
+from app.models import (
+    ApprovalDecisionRequest,
+    BargeInRequest,
+    PolicyConfigUpdateRequest,
+    ScreenshotAnalysisRequest,
+    TtsRequest,
+    VoiceCommandRequest,
+)
 
 
 def _run_coro(coro):
@@ -141,6 +154,41 @@ class OpsPulseWorkflowTests(unittest.TestCase):
         self.assertIn("aiplatform.googleapis.com/v1/projects/opspulse-live/locations/global", iam_candidates[0][0])
         self.assertTrue(any("us-central1-aiplatform.googleapis.com/v1/projects/opspulse-live" in c[0] for c in iam_candidates))
         self.assertEqual(iam_candidates[0][1]["Authorization"], "Bearer ya29.test-token")
+
+    def test_live_target_chaos_and_self_healing_recovery(self) -> None:
+        self.assertEqual(_run_coro(demo_target_checkout()).status_code, 500)
+        _run_coro(voice_command(VoiceCommandRequest(transcript="Rollback INC-2048 now")))
+        _run_coro(voice_command(VoiceCommandRequest(transcript="Haan approve kar do")))
+        self.assertEqual(_run_coro(demo_target_checkout()).status_code, 200)
+        probe_data = json.loads(_run_coro(probe_target_service()).body.decode("utf-8"))
+        self.assertEqual(probe_data["http_status"], 200)
+
+        _run_coro(inject_target_chaos())
+        self.assertEqual(_run_coro(demo_target_checkout()).status_code, 500)
+
+    def test_multimodal_screenshot_triage_and_dynamic_policy_and_tts(self) -> None:
+        vis_resp = _run_coro(
+            analyze_screenshot(ScreenshotAnalysisRequest(image_base64="data:image/png;base64,ZmFrZQ=="))
+        )
+        vis_data = json.loads(vis_resp.body.decode("utf-8"))
+        self.assertIsNotNone(vis_data["pending_approval"])
+        self.assertTrue(vis_data["state_snapshot"]["incidents"][0]["incident_id"].startswith("INC-VIS-"))
+
+        _run_coro(
+            update_policy_config(
+                PolicyConfigUpdateRequest(
+                    hitl_revenue_threshold_inr_per_min=5000,
+                    auto_execute_medium_tickets=False,
+                    daily_spend_cap_usd=25.0,
+                )
+            )
+        )
+        med = _run_coro(voice_command(VoiceCommandRequest(transcript="Create Jira ticket for INC-2049")))
+        med_data = json.loads(med.body.decode("utf-8"))
+        self.assertIsNotNone(med_data["pending_approval"])
+
+        tts_resp = json.loads(_run_coro(text_to_speech(TtsRequest(text="Hello", language="en-IN"))).body.decode("utf-8"))
+        self.assertEqual(tts_resp["provider"], "browser_fallback")
 
 
 if __name__ == "__main__":

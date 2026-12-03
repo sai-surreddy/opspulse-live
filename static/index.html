@@ -274,6 +274,21 @@
         </div>
 
         <div id="hitlContainer"></div>
+
+        <div id="visionDropzone" style="margin-top:8px;border:1px dashed var(--border);border-radius:10px;padding:12px;background:#0b1122;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:12px;color:var(--cyan);">Multimodal Gemini Vision Triage</strong>
+              <div style="font-size:11px;color:var(--muted);">Drop, paste (Ctrl+V), or upload any error screenshot / Grafana spike</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <input type="file" id="screenshotFile" accept="image/*" style="display:none" onchange="handleImageFile(this.files[0])" />
+              <button class="preset-btn" onclick="document.getElementById('screenshotFile').click()">Upload Screenshot</button>
+              <button class="preset-btn" onclick="runSampleVisionScreenshot()">Test Sample Crash PNG</button>
+            </div>
+          </div>
+          <img id="visionPreview" style="display:none;max-height:90px;margin-top:8px;border-radius:6px;border:1px solid var(--border);" />
+        </div>
       </div>
     </section>
 
@@ -314,9 +329,19 @@
           <span>3. Connected Enterprise Systems (Live State)</span>
           <span id="telemetryStatus" class="badge">5xx Peak: 14.8%</span>
         </h2>
+        <div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:8px 12px;">
+          <div style="font-size:12px;">
+            <strong>Live Target Service:</strong> <span class="mono">/demo-target/checkout</span>
+            <span id="targetStatusBadge" class="pill p1" style="margin-left:6px;">HTTP 500 • rel-v4.19.2</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="preset-btn" onclick="probeLiveTarget()">Probe Live HTTP</button>
+            <button class="preset-btn danger" onclick="injectLiveChaos()">Inject Chaos (Break API)</button>
+          </div>
+        </div>
         <div style="margin-bottom:12px;background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:10px;">
           <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:6px;">
-            <span><strong>Live BigQuery Telemetry:</strong> upi-checkout-gateway (5xx Error Rate %)</span>
+            <span><strong>Live BigQuery &amp; Canary Telemetry:</strong> upi-checkout-gateway (5xx Error Rate %)</span>
             <span>SLA Threshold: 2.0%</span>
           </div>
           <canvas id="telemetryChart" width="640" height="126" style="width:100%;height:110px;display:block;"></canvas>
@@ -326,6 +351,7 @@
           <button class="tab-btn" onclick="switchTab('jira', this)">Jira Tickets</button>
           <button class="tab-btn" onclick="switchTab('slack', this)">Slack War Room</button>
           <button class="tab-btn" onclick="switchTab('audit', this)">Immutable Audit Ledger</button>
+          <button class="tab-btn" onclick="switchTab('policy', this)">Policy Designer</button>
         </div>
         <div id="dataPanel" class="data-panel">Loading enterprise state...</div>
       </div>
@@ -340,6 +366,15 @@
     let animPhase = 0;
     let liveSocket = null;
     let lastCommandStart = 0;
+    let activeAudio = null;
+
+    function stopAllSpeech() {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+    }
 
     function initWebSocket() {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -367,6 +402,20 @@
       if (e.key === "Enter") sendCommand();
     });
 
+    document.addEventListener("paste", (e) => {
+      const item = Array.from((e.clipboardData || {}).items || []).find(i => i.type.startsWith("image/"));
+      if (item) handleImageFile(item.getAsFile());
+    });
+
+    const dz = document.getElementById("visionDropzone");
+    dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.style.borderColor = "#22d3ee"; });
+    dz.addEventListener("dragleave", () => { dz.style.borderColor = "#253356"; });
+    dz.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.style.borderColor = "#253356";
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) handleImageFile(e.dataTransfer.files[0]);
+    });
+
     function drawWave(active) {
       const canvas = document.getElementById("wave");
       const ctx = canvas.getContext("2d");
@@ -383,17 +432,33 @@
       }
       ctx.stroke();
       animPhase += active ? 0.22 : 0.03;
-      requestAnimationFrame(() => drawWave(isListening || window.speechSynthesis?.speaking));
+      const audioPlaying = activeAudio && !activeAudio.paused;
+      requestAnimationFrame(() => drawWave(isListening || audioPlaying || window.speechSynthesis?.speaking));
     }
     drawWave(false);
 
-    function speak(text) {
-      if (!document.getElementById("ttsToggle").checked || !("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = "en-IN";
-      utter.rate = 1.05;
-      window.speechSynthesis.speak(utter);
+    async function speak(text, language = "en-IN") {
+      if (!document.getElementById("ttsToggle").checked) return;
+      stopAllSpeech();
+      try {
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, language })
+        });
+        const data = await res.json();
+        if (data.audio_base64) {
+          activeAudio = new Audio("data:audio/mp3;base64," + data.audio_base64);
+          activeAudio.play().catch(() => {});
+          return;
+        }
+      } catch (e) {}
+      if ("speechSynthesis" in window) {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = "en-IN";
+        utter.rate = 1.05;
+        window.speechSynthesis.speak(utter);
+      }
     }
 
     function toggleMic() {
@@ -452,7 +517,7 @@
     }
 
     async function triggerBargeIn() {
-      window.speechSynthesis?.cancel();
+      stopAllSpeech();
       lastCommandStart = performance.now();
       if (liveSocket && liveSocket.readyState === WebSocket.OPEN) {
         liveSocket.send(JSON.stringify({ type: "barge_in", reason: "Operator clicked Barge-In Interrupt", new_transcript: null }));
@@ -483,16 +548,98 @@
     }
 
     async function resetSandbox() {
-      window.speechSynthesis?.cancel();
+      stopAllSpeech();
       const res = await fetch("/api/reset", { method: "POST" });
       currentState = await res.json();
       document.getElementById("hitlContainer").innerHTML = "";
+      document.getElementById("visionPreview").style.display = "none";
       document.getElementById("traceList").innerHTML = '<div class="trace-item" style="color:var(--muted);">Sandbox reset. Ready for fresh demo.</div>';
       document.getElementById("replyBox").innerHTML = "<strong>Commander Agent:</strong> Sandbox reset to initial P1/P2 enterprise state.";
       highlightNodes([]);
       updateKpiBadge();
       drawTelemetryChart();
       renderDataPanel();
+    }
+
+    async function handleImageFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = reader.result;
+        const preview = document.getElementById("visionPreview");
+        preview.src = dataUrl;
+        preview.style.display = "block";
+        lastCommandStart = performance.now();
+        const res = await fetch("/api/analyze-screenshot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image_base64: dataUrl, mime_type: file.type || "image/png" })
+        });
+        renderWorkflowResult(await res.json());
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function runSampleVisionScreenshot() {
+      const c = document.createElement("canvas");
+      c.width = 640; c.height = 240;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#111827"; ctx.fillRect(0, 0, 640, 240);
+      ctx.fillStyle = "#ef4444"; ctx.font = "bold 20px monospace";
+      ctx.fillText("CRITICAL ALERT: payment-webhook-worker (HTTP 502)", 20, 42);
+      ctx.fillStyle = "#fca5a5"; ctx.font = "15px monospace";
+      ctx.fillText("Error Rate: 18.4% | p99 Latency: 3120ms | Rev Risk: INR 32000/min", 20, 78);
+      ctx.fillStyle = "#cbd5e1"; ctx.font = "14px monospace";
+      ctx.fillText("Deploy: rel-v3.12.4 | UpstreamTimeoutException at WebhookQueue.flush()", 20, 114);
+      ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(30, 210); ctx.lineTo(180, 200); ctx.lineTo(320, 175); ctx.lineTo(480, 130); ctx.lineTo(600, 125); ctx.stroke();
+      const dataUrl = c.toDataURL("image/png");
+      const preview = document.getElementById("visionPreview");
+      preview.src = dataUrl; preview.style.display = "block";
+      lastCommandStart = performance.now();
+      const res = await fetch("/api/analyze-screenshot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_base64: dataUrl, mime_type: "image/png" })
+      });
+      renderWorkflowResult(await res.json());
+    }
+
+    async function probeLiveTarget() {
+      const res = await fetch("/demo-target/probe", { method: "POST" });
+      const data = await res.json();
+      currentState = data.state_snapshot;
+      updateKpiBadge();
+      drawTelemetryChart();
+      renderDataPanel();
+    }
+
+    async function injectLiveChaos() {
+      const res = await fetch("/demo-target/chaos", { method: "POST" });
+      currentState = await res.json();
+      updateKpiBadge();
+      drawTelemetryChart();
+      renderDataPanel();
+    }
+
+    async function savePolicyConfig() {
+      const threshold = parseInt(document.getElementById("cfgThreshold").value || "10000", 10);
+      const autoMed = document.getElementById("cfgAutoMed").checked;
+      const webhook = document.getElementById("cfgWebhook").value.trim();
+      const res = await fetch("/api/policy-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hitl_revenue_threshold_inr_per_min: threshold,
+          auto_execute_medium_tickets: autoMed,
+          daily_spend_cap_usd: 25.0,
+          custom_webhook_url: webhook
+        })
+      });
+      currentState = await res.json();
+      updateKpiBadge();
+      renderDataPanel();
+      alert("Agent Designer Policy & Webhook saved!");
     }
 
     function highlightNodes(trace) {
@@ -574,6 +721,13 @@
     function updateKpiBadge() {
       const m = (currentState && currentState.metrics) || { mttr_saved_mins: 0, audit_entries: 1 };
       document.getElementById("kpiBadge").textContent = `MTTR Saved: ${m.mttr_saved_mins}m | Audit Chain: #${m.audit_entries} (SHA-256)`;
+      const t = currentState && currentState.target_service;
+      const tBadge = document.getElementById("targetStatusBadge");
+      if (t && tBadge) {
+        const ok = t.last_http_status === 200;
+        tBadge.className = "pill " + (ok ? "ok" : "p1");
+        tBadge.textContent = `HTTP ${t.last_http_status} • ${t.version} (${t.last_latency_ms}ms)`;
+      }
     }
 
     function renderWorkflowResult(data) {
@@ -584,7 +738,7 @@
       document.getElementById("langBadge").textContent = `Lang: ${data.detected_language} • ${rtt}`;
       document.getElementById("modeBadge").textContent = data.used_gemini_api ? "Gemini API Live" : "ADK A2A Sandbox";
       document.getElementById("replyBox").innerHTML = `<strong>Commander Agent:</strong> ${data.spoken_reply}`;
-      speak(data.spoken_reply);
+      speak(data.spoken_reply, data.detected_language);
 
       highlightNodes(data.a2a_trace || []);
 
@@ -671,6 +825,31 @@
             <div class="mono" style="margin-top:2px;">sha256: ${a.evidence_hash} | ${a.timestamp}</div>
           </div>
         `).join("");
+      } else if (activeTab === "policy") {
+        const cfg = currentState.policy_config || { hitl_revenue_threshold_inr_per_min: 10000, auto_execute_medium_tickets: true };
+        el.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px;">
+                <strong>Agent Designer Guardrail:</strong> Voice HITL Revenue Threshold (INR/min):
+                <strong id="cfgThresholdVal" style="color:var(--cyan);">&#8377;${cfg.hitl_revenue_threshold_inr_per_min}/min</strong>
+              </label>
+              <input id="cfgThreshold" type="range" min="1000" max="60000" step="1000" value="${cfg.hitl_revenue_threshold_inr_per_min}"
+                oninput="document.getElementById('cfgThresholdVal').innerHTML='&#8377;' + this.value + '/min'" style="width:100%;" />
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+              <input id="cfgAutoMed" type="checkbox" ${cfg.auto_execute_medium_tickets ? "checked" : ""} />
+              Auto-execute MEDIUM-risk Jira &amp; Slack workflows without Voice HITL
+            </label>
+            <div>
+              <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px;">
+                Optional Live Webhook URL (Slack / Discord / webhook.site) for Real External Notifications:
+              </label>
+              <input id="cfgWebhook" type="text" placeholder="https://hooks.slack.com/services/..." style="width:100%;" />
+            </div>
+            <div><button class="primary" onclick="savePolicyConfig()">Save Policy &amp; Webhook</button></div>
+          </div>
+        `;
       }
     }
 

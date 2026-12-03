@@ -10,7 +10,7 @@ REGION="${GCP_REGION:-asia-south1}"
 SERVICE_NAME="opspulse-live"
 
 echo "Deploying ${SERVICE_NAME} to project=${PROJECT_ID} region=${REGION}..."
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com bigquery.googleapis.com firestore.googleapis.com aiplatform.googleapis.com generativelanguage.googleapis.com --project "${PROJECT_ID}"
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com bigquery.googleapis.com firestore.googleapis.com aiplatform.googleapis.com generativelanguage.googleapis.com texttospeech.googleapis.com --project "${PROJECT_ID}"
 
 gcloud run deploy "${SERVICE_NAME}" \
   --source . \
